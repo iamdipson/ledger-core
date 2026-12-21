@@ -1,0 +1,5 @@
+if [[ -x .local/amazon-corretto-21.jdk/Contents/Home/bin/java ]]; then
+  export JAVA_HOME="$PWD/.local/amazon-corretto-21.jdk/Contents/Home"
+elif [[ $(uname) == Darwin ]]; then
+  export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
+fi
