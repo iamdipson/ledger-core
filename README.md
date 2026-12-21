@@ -1,87 +1,220 @@
 # ledger-core
 
-A single-currency transfer service built with Java 21, Spring Boot 3.5, Spring JDBC, PostgreSQL 16 and Apache Kafka 3.9. PostgreSQL owns the ledger. Kafka distributes committed transfer IDs to an audit consumer. Broker availability is independent of the transfer commit.
+A backend service for transferring money between accounts, built with Java and Spring Boot.
+
+I built this project to understand how financial systems maintain consistent balances when multiple transactions happen at the same time, requests are submitted more than once, or external services become unavailable.
+
+The main focus is transaction correctness, concurrency, and reliable event processing.
+
+> I'm publishing the project in stages. This README describes the full local implementation and its test results. The setup and verification commands require files that aren't in the Day 1 release yet.
+
+## Tech Stack
+
+- **Java 21** and **Spring Boot**
+- **PostgreSQL** for data storage
+- **Apache Kafka** for asynchronous event processing
+- **Flyway** for database migrations
+- **Docker Compose** for local development
+- **JUnit 5, Mockito, and Testcontainers** for testing
+- **Maven** for dependency management
+
+## Features
+
+- Create accounts and check balances
+- Transfer money between accounts
+- View transaction history
+- Prevent duplicate transactions using idempotency keys
+- Handle concurrent transfers with optimistic locking
+- Publish transaction events through Kafka
+- Retry failed events and handle duplicate messages
+- Authenticate users and restrict account access
+- Monitor application health and metrics
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-  Client -->|Bearer token| API[Spring MVC]
-  API -->|One transaction| DB[(PostgreSQL)]
-  DB -->|Pending outbox rows| P[Publisher]
-  P -->|Transfer UUID| K[Kafka]
-  K --> C[Audit consumer]
-  C -->|Unique receipt| DB
-  C -->|Retries exhausted| D[ledger.transfers.DLT]
+flowchart TD
+    A[Client] --> B[Spring Boot REST API]
+    B --> C[Ledger Service]
+    C --> D[(PostgreSQL)]
+    D --> E[Outbox Publisher]
+    E --> F[Apache Kafka]
+    F --> G[Event Consumer]
+    G --> D
+    G --> H[Dead Letter Topic]
 ```
 
-- **Accounting.** Amounts are positive signed 64-bit integers in minor units. One journal row identifies two different accounts and one amount. The `entries` view projects the debit and credit with opposite signs. Each stored balance must equal its opening balance plus the sum of its entries.
-- **Concurrency.** Version-checked updates run in UUID order. A stale version rolls back the entire transaction. After three optimistic conflicts with jittered retries, the final attempt locks both rows in the same UUID order before reading balances. An unresolved conflict returns HTTP 503.
-- **Idempotency.** A transaction-scoped PostgreSQL advisory lock serializes a user's requests for one key. A unique constraint backs it up. SHA-256 covers the parsed source, destination and amount. Replaying a committed request returns its original ID. Changed inputs return 409. Failed requests leave the key available.
-- **Delivery.** The outbox commits with the journal and balances. A scheduled publisher locks one pending row at a time with `SKIP LOCKED`, waits for broker acknowledgement and records delivery. Failed sends retry indefinitely with delays capped at 64 seconds. A crash after acknowledgement can cause redelivery. The consumer inserts a receipt keyed by transfer ID before committing the offset. Failed processing retries at 200, 400 and 800 ms before dead-lettering.
+## How It Works
 
-## Local operation
+### Double-entry accounting
 
-Requires a JDK 21, Docker with Compose v2 or later, Bash, curl, OpenSSL and Python 3.9+. Maven Wrapper supplies Maven 3.9.11. On macOS the scripts select the project-local Corretto 21 installation when present, then fall back to the system Java 21 installation.
+Every transfer creates two corresponding entries. Money leaving one account must equal the amount entering another.
 
-```sh
-scripts/setup
-curl -fsS http://localhost:18080/actuator/health
+For example, if Alice transfers $50 to Bob, their balances change as follows.
+
+| Account | Before | Change | After |
+|---|---:|---:|---:|
+| Alice | $500 | −$50 | $450 |
+| Bob | $200 | +$50 | $250 |
+| **Total** | **$700** | **$0** | **$700** |
+
+All monetary values are stored as integers in the smallest currency unit to avoid floating-point rounding errors.
+
+### Duplicate requests
+
+A client might submit the same transfer twice because of a network timeout or a repeated button click.
+
+Each transfer requires an idempotency key. If the same request is submitted again, the API returns the original transaction ID. Reusing the key with a different amount or account returns a conflict.
+
+### Concurrent transfers
+
+Two requests could attempt to spend the same account balance simultaneously.
+
+Each account has a version number that changes whenever its balance is updated. If another transaction modifies the account before the current transaction finishes, the service retries using the latest balance.
+
+Under repeated contention, it acquires row-level locks in a consistent order.
+
+### Kafka and the transactional outbox
+
+A transfer could succeed in PostgreSQL while Kafka is unavailable.
+
+To handle this, the service saves an event in an outbox table within the same database transaction as the transfer. A background publisher sends pending events to Kafka and retries failed deliveries.
+
+The consumer tracks processed event IDs to prevent duplicate processing.
+
+## Getting Started
+
+### Prerequisites
+
+- Java 21
+- Docker Desktop
+- Python 3.9+
+- Bash, curl, and OpenSSL
+
+### Run locally
+
+```bash
+git clone https://github.com/iamdipson/ledger-core.git
+cd ledger-core
+./scripts/setup
 ```
 
-Setup generates a private `.env` from `.env.example` on first use, builds the executable JAR and starts Compose. Keep this file with the local volumes. Flyway creates the schema and seeds Alice and Bob with 1,000,000 units each. For an empty ledger, set `MIGRATIONS=classpath:db/migration` before first startup on a fresh database.
+The setup script builds the application, generates local credentials, and starts PostgreSQL, Kafka, and the Spring Boot service.
 
-Only the HTTP port binds to the host, on loopback. Compose limits the JVM service to 576 MiB, Kafka to 768 MiB and PostgreSQL to 384 MiB. Use `docker compose down` to stop the stack while retaining its volumes.
+| Service | URL |
+|---|---|
+| Swagger UI | [localhost:18080/swagger-ui.html](http://localhost:18080/swagger-ui.html) |
+| Health Check | [localhost:18080/actuator/health](http://localhost:18080/actuator/health) |
+| API Documentation | [localhost:18080/v3/api-docs](http://localhost:18080/v3/api-docs) |
 
-## API
+## API Endpoints
 
-[Swagger UI](http://localhost:18080/swagger-ui.html) accepts the raw token from `.env` through **Authorize**. [OpenAPI JSON](http://localhost:18080/v3/api-docs) and health are public. Account reads, history and debits require ownership. Credits can target another user's account. New accounts open at zero.
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/api/accounts` | Create an account |
+| GET | `/api/accounts/{id}` | Check account balance |
+| POST | `/api/transfers` | Transfer funds |
+| GET | `/api/accounts/{id}/transactions` | Get transaction history |
 
-```sh
-. ./.env
-api=http://localhost:18080/api
-auth="Authorization: Bearer $ALICE_TOKEN"
-alice=00000000-0000-0000-0000-000000000001
-bob=00000000-0000-0000-0000-000000000002
+API requests require a bearer token. Local credentials are generated in the `.env` file.
 
-curl -fsS -H "$auth" -X POST "$api/accounts"
-curl -fsS -H "$auth" "$api/accounts/$alice"
-curl -fsS -H "$auth" -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: example-001' \
-  -d "{\"source\":\"$alice\",\"destination\":\"$bob\",\"amount\":125}" "$api/transfers"
-curl -fsS -H "$auth" "$api/accounts/$alice/transactions?limit=20&offset=0"
-curl -fsS -H "$auth" http://localhost:18080/actuator/metrics
+### Example transfer
+
+```http
+POST /api/transfers
+Authorization: Bearer <token>
+Idempotency-Key: transfer-001
+Content-Type: application/json
 ```
 
-Transfer keys allow 1–100 letters, digits, dots, underscores, colons or hyphens. Invalid requests return 400, missing credentials 401, ownership violations 403, unknown accounts 404 and insufficient funds or balance overflow 422.
-
-Logs are JSON on stdout. Micrometer exposes HTTP and JVM metrics and records `ledger.conflicts`, `ledger.publish.failures` and `ledger.received` when observed. Health reports application and database availability. Monitor pending outbox rows separately for delivery lag.
-
-## Verification
-
-```sh
-scripts/verify
-scripts/demo
+```json
+{
+  "source": "00000000-0000-0000-0000-000000000001",
+  "destination": "00000000-0000-0000-0000-000000000002",
+  "amount": 5000
+}
 ```
 
-Verification runs JUnit 5 and Mockito with isolated PostgreSQL and Kafka Testcontainers. JaCoCo enforces 90% aggregate line coverage and writes `target/site/jacoco/index.html`. Tests exercise concurrent spending, simultaneous replays, authorization, input validation, transaction rollback, broker pause and recovery, duplicate delivery and dead-letter routing.
+The amount represents $50.00 when using cents.
 
-The demo requires the seeded Compose stack and exclusive use of the sample accounts. Six workers submit a deterministic shuffle of 450 transfers and 50 repeated requests. Each run uses a fresh key prefix. The script checks response IDs, committed rows, publication acknowledgements and unique receipts, then reconciles all balances against journal entries. Runs retain their history.
+Submitting the same request again with the same idempotency key returns the original transaction ID without transferring additional funds.
 
-### Verified results
+## Testing
 
-Local ARM64 run with Java 21 and Docker Desktop. Demo key prefix `d637bf1d-5819-47a2-b632-a2fafc186cfe`.
+Run the automated test suite with the verification script.
 
-| Measurement | Result |
-| --- | ---: |
-| JUnit tests passed | 10 of 10 |
-| JaCoCo lines | 140 of 144 (97.2%) |
-| JaCoCo branches | 48 of 50 (96.0%) |
-| HTTP requests / intentional duplicates | 500 / 50 |
-| Committed transfers | 450 |
-| Published outbox rows / unique receipts | 450 / 450 |
-| Absolute reconciliation drift | 0 minor units |
+```bash
+./scripts/verify
+```
+
+The integration tests use Testcontainers to run PostgreSQL and Kafka in isolated Docker containers.
+
+Test cases cover the following scenarios.
+
+- Concurrent transfers
+- Insufficient account balances
+- Duplicate transaction requests
+- Unauthorized account access
+- Database transaction rollback
+- Kafka outages and recovery
+- Failed message handling
+
+### Test Results
+
+| Metric | Result |
+|---|---:|
+| Tests passed | 10/10 |
+| Line coverage | 97.2% |
+| Branch coverage | 96.0% |
+
+Coverage is measured using JaCoCo.
+
+### Transaction simulation
+
+I also included a script that submits 500 transfer requests, including 50 intentional duplicates, to check whether the ledger remains consistent under concurrent requests.
+
+```bash
+./scripts/demo
+```
+
+The following results come from a successful local run.
+
+| Metric | Result |
+|---|---:|
+| Total requests | 500 |
+| Duplicate requests | 50 |
+| Committed transactions | 450 |
+| Published events | 450 |
+| Unique events processed | 450 |
+| Balance drift | 0 |
+
+The script verifies the committed transactions against PostgreSQL and checks that the total balance remains unchanged.
+
+## Project Structure
+
+```text
+ledger-core/
+├── src/
+│   ├── main/
+│   │   ├── java/dev/ledger/
+│   │   └── resources/
+│   │       └── db/
+│   └── test/
+├── scripts/
+├── .github/workflows/
+├── Dockerfile
+├── compose.yaml
+├── pom.xml
+└── README.md
+```
 
 ## Limitations
 
-The local deployment uses two static bearer tokens, HTTP on loopback and a single Kafka broker without replication. It has no external funding endpoint, currency conversion or token lifecycle management. Event delivery is at least once, with no guarantee of global transfer order. Journal rows, outbox records and receipts have no automatic retention policy. The demo checks correctness under a fixed workload.
+- Supports a single currency.
+- Uses static bearer tokens for local authentication.
+- Runs Kafka with a single broker.
+- Does not integrate with external banks or payment providers.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
