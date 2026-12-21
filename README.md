@@ -6,8 +6,6 @@ I built this project to understand how financial systems maintain consistent bal
 
 The main focus is transaction correctness, concurrency, and reliable event processing.
 
-> I'm publishing the project in stages. This README describes the full local implementation and its test results. The setup and verification commands require files that aren't in the Day 1 release yet.
-
 ## Tech Stack
 
 - **Java 21** and **Spring Boot**
