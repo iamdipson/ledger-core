@@ -1,0 +1,28 @@
+spring:
+  application.name: ledger-core
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:55432/ledger}
+    username: ledger
+    password: ${DB_PASSWORD}
+    hikari.maximum-pool-size: 8
+  flyway.locations: ${MIGRATIONS:classpath:db/migration}
+  kafka:
+    bootstrap-servers: ${BROKERS:localhost:59092}
+    producer:
+      acks: all
+      properties:
+        max.block.ms: 1500
+        delivery.timeout.ms: 4000
+        request.timeout.ms: 2000
+        retries: 2
+    consumer:
+      group-id: ledger-audit
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    listener.ack-mode: record
+management.endpoints.web.exposure.include: health,metrics
+logging.structured.format.console: logstash
+server.tomcat.threads.max: 24
+spring.jackson.deserialization.accept-float-as-int: false
+spring.mvc.problemdetails.enabled: true
+spring.autoconfigure.exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration

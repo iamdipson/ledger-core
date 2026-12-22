@@ -1,0 +1,48 @@
+services:
+  db:
+    image: postgres:16-alpine
+    mem_limit: 384m
+    environment:
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run scripts/setup}
+      POSTGRES_DB: ledger
+    volumes:
+      - ledger-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledger -d ledger"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  kafka:
+    image: apache/kafka:3.9.1
+    mem_limit: 768m
+    environment:
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx256m -XX:ActiveProcessorCount=2
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+  app:
+    build: .
+    mem_limit: 576m
+    env_file: .env
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/ledger
+      BROKERS: kafka:9092
+    ports: ["127.0.0.1:18080:8080"]
+    depends_on:
+      db:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+volumes:
+  ledger-data:
+  kafka-data:

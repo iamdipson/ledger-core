@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+docker info >/dev/null
+source scripts/java-env
+if [[ ! -e .env ]]; then
+  (umask 077
+   sed -e "s/^DB_PASSWORD=$/DB_PASSWORD=$(openssl rand -hex 24)/" \
+       -e "s/^ALICE_TOKEN=$/ALICE_TOKEN=$(openssl rand -hex 32)/" \
+       -e "s/^BOB_TOKEN=$/BOB_TOKEN=$(openssl rand -hex 32)/" .env.example > .env)
+fi
+./mvnw -B -ntp -DskipTests package
+docker compose up -d --build
+for i in {1..90}; do
+  if curl -fs http://localhost:18080/actuator/health | grep -q UP; then
+    echo "Ready at http://localhost:18080/swagger-ui.html"
+    exit 0
+  fi
+  sleep 2
+done
+docker compose logs --tail=30 app kafka
+exit 1
