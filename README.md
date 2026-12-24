@@ -86,7 +86,6 @@ The consumer tracks processed event IDs to prevent duplicate processing.
 
 - Java 21
 - Docker Desktop
-- Python 3.9+
 - Bash, curl, and OpenSSL
 
 ### Run locally
@@ -139,7 +138,7 @@ Submitting the same request again with the same idempotency key returns the orig
 
 ## Testing
 
-Run the automated test suite with the verification script.
+With JDK 21 and Docker running, use the Maven wrapper through the verification script. You can run this without starting Docker Compose.
 
 ```bash
 ./scripts/verify
@@ -157,36 +156,23 @@ Test cases cover the following scenarios.
 - Kafka outages and recovery
 - Failed message handling
 
-### Test Results
-
-| Metric | Result |
-|---|---:|
-| Tests passed | 10/10 |
-| Line coverage | 97.2% |
-| Branch coverage | 96.0% |
-
-Coverage is measured using JaCoCo.
-
-### Transaction simulation
-
-I also included a script that submits 500 transfer requests, including 50 intentional duplicates, to check whether the ledger remains consistent under concurrent requests.
+### Replay demo
 
 ```bash
 ./scripts/demo
 ```
 
-The following results come from a successful local run.
+The demo runs a Spring Boot test with fresh PostgreSQL and Kafka containers. It generates temporary tokens and creates two accounts. It leaves your local Compose data alone.
 
-| Metric | Result |
-|---|---:|
-| Total requests | 500 |
-| Duplicate requests | 50 |
-| Committed transactions | 450 |
-| Published events | 450 |
-| Unique events processed | 450 |
-| Balance drift | 0 |
+Spring MVC handles 450 one-cent transfers and repeats every ninth request with the same idempotency key. Each repeat must return the original transfer ID. The test checks both balances against the journal and waits up to 90 seconds for Kafka receipts.
 
-The script verifies the committed transactions against PostgreSQL and checks that the total balance remains unchanged.
+A local run with PostgreSQL 16 and Kafka 3.9.1 produced this output using local processes in place of Docker containers.
+
+```text
+requests=500 duplicates=50 transfers=450 receipts=450 drift=0
+```
+
+GitHub Actions runs `./scripts/verify` on pushes and pull requests. It includes the demo and the existing 90% line coverage check. Open `target/site/jacoco/index.html` after verification to inspect coverage.
 
 ## Project Structure
 
